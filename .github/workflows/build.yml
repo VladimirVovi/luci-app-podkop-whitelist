@@ -1,4 +1,4 @@
-name: Build APK Without Podkop
+name: Build APK Fast
 
 on:
   workflow_dispatch:
@@ -17,20 +17,55 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Clean podkop and build APK
+      - name: Build APK
         run: |
           set -e
-          SRC_DIR="/tmp/pkg_src"
+          ROOT_DIR="$PWD"
+          PKG_DIR="/tmp/pkg_build"
           OUT_DIR="/tmp/apk_out"
-          rm -rf "$SRC_DIR" "$OUT_DIR"
-          mkdir -p "$SRC_DIR" "$OUT_DIR"
+          rm -rf "$PKG_DIR" "$OUT_DIR"
+          mkdir -p "$PKG_DIR" "$OUT_DIR"
 
-          tar --exclude='.git' --exclude='.github' -cf - . | tar -xf - -C "$SRC_DIR"
+          # Копируем payload-файлы пакета (поддерживаем оба варианта: из files/ или из корня репо)
+          SRC_BASE="$ROOT_DIR"
+          [ -d "$ROOT_DIR/files" ] && SRC_BASE="$ROOT_DIR/files"
 
-          find "$SRC_DIR" -type f \( -name "Makefile" -o -name "*.mk" -o -name "CONTROL" -o -name "control" -o -name "*.sh" -o -name "*.json" -o -name "*.lua" -o -name "*.js" -o -name "*.htm" -o -name "*.html" -o -name "*.txt" \) \
-            -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g; s/^[[:space:]]*Depends:[[:space:]]*(.*)\bpodkop\b[[:space:]]*,?[[:space:]]*/Depends: \1/gI' {} +
+          for rel in \
+            "usr/bin/podkop-whitelist.sh" \
+            "etc/init.d/podkop_whitelist" \
+            "etc/config/podkop_whitelist" \
+            "www/luci-static/resources/view/podkop_whitelist/main.js" \
+            "usr/share/luci/menu.d/luci-app-podkop-whitelist.json" \
+            "usr/share/rpcd/acl.d/luci-app-podkop-whitelist.json"
+          do
+            if [ -f "$SRC_BASE/$rel" ]; then
+              mkdir -p "$PKG_DIR/$(dirname "$rel")"
+              cp -f "$SRC_BASE/$rel" "$PKG_DIR/$rel"
+            fi
+          done
 
-          OUT_APK="$OUT_DIR/${PKG_NAME}-${PKG_VER}.apk"
+          # Вычищаем упоминания пакета podkop в зависимостях, если попались
+          find "$PKG_DIR" -type f \( -name "*.sh" -o -name "*.json" -o -name "*.js" \) \
+            -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g' {} +
+
+          # Права на файлы
+          [ -f "$PKG_DIR/usr/bin/podkop-whitelist.sh" ] && chmod 0755 "$PKG_DIR/usr/bin/podkop-whitelist.sh"
+          [ -f "$PKG_DIR/etc/init.d/podkop_whitelist" ] && chmod 0755 "$PKG_DIR/etc/init.d/podkop_whitelist"
+          find "$PKG_DIR/etc" "$PKG_DIR/usr/share" "$PKG_DIR/www" -type f ! -path "$PKG_DIR/etc/init.d/*" -exec chmod 0644 {} + 2>/dev/null || true
+
+          # Скрипт postinst для появления меню, перезапуска rpcd и создания правил Podkop при установке
+          cat << 'EOF' > "$PKG_DIR/.postinst"
+          #!/bin/sh
+          [ -n "$IPKG_INSTROOT" ] && exit 0
+          chmod 0755 /usr/bin/podkop-whitelist.sh /etc/init.d/podkop_whitelist 2>/dev/null || true
+          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/* 2>/dev/null || true
+          /etc/init.d/rpcd reload 2>/dev/null || true
+          /etc/init.d/podkop_whitelist enable 2>/dev/null || true
+          /etc/init.d/podkop_whitelist restart 2>/dev/null || true
+          exit 0
+          EOF
+          chmod 0755 "$PKG_DIR/.postinst"
+
           APK_BIN="/tmp/apk.static"
           if [ ! -x "$APK_BIN" ]; then
             APK_URL=$(curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz" | tar -xzO APKINDEX | awk '/^P:apk-tools-static$/{p=1} p && /^V:/{v=substr($0,3)} p && /^$/{if(v!=""){print "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-"v".apk"; exit}}')
@@ -40,11 +75,13 @@ jobs:
             chmod +x "$APK_BIN"
           fi
 
+          OUT_APK="$OUT_DIR/${PKG_NAME}-${PKG_VER}.apk"
           "$APK_BIN" mkpkg \
             --info "name:${PKG_NAME}" \
             --info "version:${PKG_VER}" \
             --info "arch:${ARCH}" \
-            --files "$SRC_DIR" \
+            --info "description:Automatic whitelist bypass switcher for Podkop" \
+            --files "$PKG_DIR" \
             --output "$OUT_APK"
 
           ls -lh "$OUT_APK"
@@ -52,6 +89,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: apk-no-podkop
+          name: apk-podkop-whitelist
           path: /tmp/apk_out/*.apk
           if-no-files-found: error
