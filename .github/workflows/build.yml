@@ -1,4 +1,4 @@
-name: Instant Build APK Without Podkop
+name: Build Real OpenWrt APK v3 Without Podkop
 
 on:
   workflow_dispatch:
@@ -17,39 +17,63 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Clean podkop and build APK fast
+      - name: Prepare clean package sources without podkop
         run: |
           set -e
-          WORK_DIR="/tmp/pkg_build"
-          OUT_DIR="/tmp/apk_out"
-          rm -rf "$WORK_DIR" "$OUT_DIR"
-          mkdir -p "$WORK_DIR" "$OUT_DIR"
+          SRC_DIR="/tmp/pkg_src"
+          rm -rf "$SRC_DIR"
+          mkdir -p "$SRC_DIR"
 
-          # Копируем локальные файлы репозитория без скачивания внешних зависимостей/репозиториев
-          tar --exclude='.git' --exclude='.github' -cf - . | tar -xf - -C "$WORK_DIR"
+          tar --exclude='.git' --exclude='.github' -cf - . | tar -xf - -C "$SRC_DIR"
 
-          # Убираем упоминания и зависимости podkop во всех локальных файлах
-          find "$WORK_DIR" -type f \( -name "Makefile" -o -name "*.mk" -o -name "CONTROL" -o -name "control" -o -name "*.sh" -o -name "*.json" -o -name "*.lua" -o -name "*.js" -o -name "*.htm" -o -name "*.html" -o -name "*.txt" \) \
+          find "$SRC_DIR" -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.tar.xz" -o -name "*.tar.zst" -o -name "*.tar.bz2" -o -name "*.tar" -o -name "*.zip" \) ! -name "*.apk" | while read -r arc; do
+            out_sub="${arc%.*}"
+            mkdir -p "$out_sub"
+            case "$arc" in
+              *.tar.gz|*.tgz) tar -xzf "$arc" -C "$out_sub" 2>/dev/null || true ;;
+              *.tar.xz)       tar -xJf "$arc" -C "$out_sub" 2>/dev/null || true ;;
+              *.tar.zst)      tar --zstd -xf "$arc" -C "$out_sub" 2>/dev/null || true ;;
+              *.tar.bz2)      tar -xjf "$arc" -C "$out_sub" 2>/dev/null || true ;;
+              *.tar)          tar -xf "$arc" -C "$out_sub" 2>/dev/null || true ;;
+              *.zip)          unzip -qo "$arc" -d "$out_sub" 2>/dev/null || true ;;
+            esac
+          done
+
+          find "$SRC_DIR" -type f \( -name "Makefile" -o -name "*.mk" -o -name "CONTROL" -o -name "control" -o -name "*.sh" -o -name "*.json" -o -name "*.lua" -o -name "*.js" -o -name "*.htm" -o -name "*.html" -o -name "*.txt" \) \
             -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g; s/^[[:space:]]*Depends:[[:space:]]*(.*)\bpodkop\b[[:space:]]*,?[[:space:]]*/Depends: \1/gI' {} +
 
-          # Собираем .apk напрямую локально без сети и без тяжёлого SDK
+      - name: Build valid APK v3 package
+        run: |
+          set -e
+          OUT_DIR="/tmp/apk_out"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
           OUT_APK="$OUT_DIR/${PKG_NAME}-${PKG_VER}.apk"
-          if command -v apk >/dev/null 2>&1 && apk --help 2>&1 | grep -q "mkpkg"; then
-            apk mkpkg \
-              --info "pkgname:${PKG_NAME}" \
-              --info "pkgver:${PKG_VER}" \
-              --info "arch:${ARCH}" \
-              --files "$WORK_DIR" \
-              --output "$OUT_APK"
-          elif tar --zstd -cf /dev/null /dev/null 2>/dev/null; then
-            tar --zstd -cf "$OUT_APK" -C "$WORK_DIR" .
-          else
-            tar -czf "$OUT_APK" -C "$WORK_DIR" .
+
+          APK_BIN="/tmp/apk.static"
+          if [ ! -x "$APK_BIN" ]; then
+            APK_URL=$(curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz" | tar -xzO APKINDEX | awk '/^P:apk-tools-static$/{p=1} p && /^V:/{v=substr($0,3)} p && /^$/{if(v!=""){print "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-"v".apk"; exit}}')
+            curl -fsSL "$APK_URL" -o /tmp/apk-tools-static.apk
+            tar -xzf /tmp/apk-tools-static.apk -C /tmp sbin/apk.static
+            mv /tmp/sbin/apk.static "$APK_BIN"
+            chmod +x "$APK_BIN"
           fi
 
+          "$APK_BIN" mkpkg \
+            --info "pkgname:${PKG_NAME}" \
+            --info "pkgver:${PKG_VER}" \
+            --info "arch:${ARCH}" \
+            --info "license:GPL-2.0" \
+            --info "description:LuCI whitelist without podkop dependency" \
+            --files /tmp/pkg_src \
+            --output "$OUT_APK"
+
+          MAGIC=$(head -c 4 "$OUT_APK" || true)
+          echo "Header magic: $MAGIC"
+          test "$MAGIC" = "ADBd"
           ls -lh "$OUT_APK"
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: apk-no-podkop
