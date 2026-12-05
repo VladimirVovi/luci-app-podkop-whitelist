@@ -14,15 +14,25 @@ jobs:
 
       - name: Prepare files
         run: |
-          unzip -o luci-app-podkop-whitelist-src.zip -d src
-          FILES_DIR=$(find src -type d -name "files" | head -n 1)
+          rm -rf src pkg_root
           mkdir -p pkg_root
-          if [ -n "$FILES_DIR" ]; then
-            cp -r "$FILES_DIR"/. pkg_root/
+
+          if [ -d "files" ]; then
+            cp -r files/. pkg_root/
+          elif [ -f "luci-app-podkop-whitelist-src.zip" ]; then
+            unzip -o luci-app-podkop-whitelist-src.zip -d src
+            FILES_DIR=$(find src -type d -name "files" | head -n 1)
+            if [ -n "$FILES_DIR" ]; then
+              cp -r "$FILES_DIR"/. pkg_root/
+            else
+              cp -r src/. pkg_root/
+              rm -f pkg_root/Makefile
+            fi
           else
-            cp -r src/. pkg_root/
-            rm -f pkg_root/Makefile
+            echo "No files/ directory or luci-app-podkop-whitelist-src.zip found"
+            exit 1
           fi
+
           find pkg_root -type d -exec chmod 755 {} +
           find pkg_root -type f -exec chmod 644 {} +
           find pkg_root -type f -exec sed -i 's/\r$//' {} +
@@ -33,7 +43,10 @@ jobs:
 
           cat <<-'EOF' > postinst.sh
           #!/bin/sh
-          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/*
+          [ -x /etc/init.d/podkop_whitelist ] && /etc/init.d/podkop_whitelist enable >/dev/null 2>&1 || true
+          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/* 2>/dev/null || true
+          [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1 || true
+          [ -x /etc/init.d/podkop_whitelist ] && /etc/init.d/podkop_whitelist restart >/dev/null 2>&1 || true
           exit 0
           EOF
           chmod 755 postinst.sh
@@ -44,9 +57,9 @@ jobs:
             --info "name:luci-app-podkop-whitelist" \
             --info "version:1.0.0-r1" \
             --info "description:LuCI interface for podkop whitelist" \
-            --info "arch:noarch" \
+            --info "arch:all" \
             --info "license:GPL-2.0" \
-            --info "depends:luci-base" \
+            --info "depends:luci-base podkop rpcd" \
             --script "post-install:postinst.sh" \
             --script "post-upgrade:postinst.sh" \
             --files pkg_root \
