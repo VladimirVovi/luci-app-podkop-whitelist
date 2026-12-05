@@ -15,12 +15,22 @@ jobs:
       - name: Prepare files
         run: |
           rm -rf src pkg_root
-          mkdir -p pkg_root
+          mkdir -p pkg_root src
 
           if [ -d "files" ]; then
             cp -r files/. pkg_root/
+          elif [ -f "luci-app-podkop-whitelist-src.tar.gz" ]; then
+            tar -xzf luci-app-podkop-whitelist-src.tar.gz -C src
+          elif [ -f "pw.tar.gz" ]; then
+            tar -xzf pw.tar.gz -C src
           elif [ -f "luci-app-podkop-whitelist-src.zip" ]; then
             unzip -o luci-app-podkop-whitelist-src.zip -d src
+          else
+            echo "No files/, .tar.gz, or .zip found"
+            exit 1
+          fi
+
+          if [ ! -d "files" ]; then
             FILES_DIR=$(find src -type d -name "files" | head -n 1)
             if [ -n "$FILES_DIR" ]; then
               cp -r "$FILES_DIR"/. pkg_root/
@@ -28,9 +38,6 @@ jobs:
               cp -r src/. pkg_root/
               rm -f pkg_root/Makefile
             fi
-          else
-            echo "No files/ directory or luci-app-podkop-whitelist-src.zip found"
-            exit 1
           fi
 
           find pkg_root -type d -exec chmod 755 {} +
