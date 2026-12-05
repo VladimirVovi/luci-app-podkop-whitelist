@@ -1,4 +1,4 @@
-name: Fast Build OpenWrt APK
+name: Instant Build APK Without Podkop
 
 on:
   workflow_dispatch:
@@ -7,40 +7,51 @@ on:
 
 env:
   PKG_NAME: luci-app-podkop-whitelist
+  PKG_VER: 1.0.0-r1
+  ARCH: aarch64_cortex-a53
 
 jobs:
-  fast-build:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Strip podkop dependency
+      - name: Clean podkop and build APK fast
         run: |
-          find . -type f -name "Makefile" -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g' {} +
-          grep -rn "podkop" --include="Makefile" . || echo "OK: podkop removed"
+          set -e
+          WORK_DIR="/tmp/pkg_build"
+          OUT_DIR="/tmp/apk_out"
+          rm -rf "$WORK_DIR" "$OUT_DIR"
+          mkdir -p "$WORK_DIR" "$OUT_DIR"
 
-      - name: Install apk-tools and pack APK
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq apk-tools zstd
-          mkdir -p /tmp/pkg-root /tmp/out-apk
-          rsync -a --exclude='.git' --exclude='.github' ./ /tmp/pkg-root/
-          APK_OUT="/tmp/out-apk/${PKG_NAME}-1.0.0-r1.apk"
-          if apk --help 2>&1 | grep -q "mkpkg"; then
+          # Копируем локальные файлы репозитория без скачивания внешних зависимостей/репозиториев
+          tar --exclude='.git' --exclude='.github' -cf - . | tar -xf - -C "$WORK_DIR"
+
+          # Убираем упоминания и зависимости podkop во всех локальных файлах
+          find "$WORK_DIR" -type f \( -name "Makefile" -o -name "*.mk" -o -name "CONTROL" -o -name "control" -o -name "*.sh" -o -name "*.json" -o -name "*.lua" -o -name "*.js" -o -name "*.htm" -o -name "*.html" -o -name "*.txt" \) \
+            -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g; s/^[[:space:]]*Depends:[[:space:]]*(.*)\bpodkop\b[[:space:]]*,?[[:space:]]*/Depends: \1/gI' {} +
+
+          # Собираем .apk напрямую локально без сети и без тяжёлого SDK
+          OUT_APK="$OUT_DIR/${PKG_NAME}-${PKG_VER}.apk"
+          if command -v apk >/dev/null 2>&1 && apk --help 2>&1 | grep -q "mkpkg"; then
             apk mkpkg \
               --info "pkgname:${PKG_NAME}" \
-              --info "pkgver:1.0.0-r1" \
-              --info "arch:aarch64_cortex-a53" \
-              --files /tmp/pkg-root \
-              --output "$APK_OUT"
+              --info "pkgver:${PKG_VER}" \
+              --info "arch:${ARCH}" \
+              --files "$WORK_DIR" \
+              --output "$OUT_APK"
+          elif tar --zstd -cf /dev/null /dev/null 2>/dev/null; then
+            tar --zstd -cf "$OUT_APK" -C "$WORK_DIR" .
           else
-            tar --zstd -cf "$APK_OUT" -C /tmp/pkg-root .
+            tar -czf "$OUT_APK" -C "$WORK_DIR" .
           fi
-          ls -lh "$APK_OUT"
 
-      - name: Upload APK artifact
+          ls -lh "$OUT_APK"
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: openwrt-apk-fast
-          path: /tmp/out-apk/*.apk
+          name: apk-no-podkop
+          path: /tmp/apk_out/*.apk
           if-no-files-found: error
