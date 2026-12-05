@@ -1,79 +1,57 @@
-name: Fast Build OpenWrt APK
+name: Build OpenWrt APK without podkop
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
+
+env:
+  PKG_NAME: luci-app-podkop-whitelist
+  SDK_URL: https://downloads.openwrt.org/releases/24.10.0/targets/mediatek/filogic/openwrt-sdk-24.10.0-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst
 
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare files
+      - name: Install build tools
         run: |
-          rm -rf src pkg_root
-          mkdir -p pkg_root src
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses5-dev gawk git libssl-dev gettext unzip wget file python3 rsync zstd
 
-          if [ -d "files" ]; then
-            cp -r files/. pkg_root/
-          elif [ -f "luci-app-podkop-whitelist-src.tar.gz" ]; then
-            tar -xzf luci-app-podkop-whitelist-src.tar.gz -C src
-          elif [ -f "pw.tar.gz" ]; then
-            tar -xzf pw.tar.gz -C src
-          elif [ -f "luci-app-podkop-whitelist-src.zip" ]; then
-            unzip -o luci-app-podkop-whitelist-src.zip -d src
-          else
-            echo "No files/, .tar.gz, or .zip found"
-            exit 1
-          fi
-
-          if [ ! -d "files" ]; then
-            FILES_DIR=$(find src -type d -name "files" | head -n 1)
-            if [ -n "$FILES_DIR" ]; then
-              cp -r "$FILES_DIR"/. pkg_root/
-            else
-              cp -r src/. pkg_root/
-              rm -f pkg_root/Makefile
-            fi
-          fi
-
-          find pkg_root -type d -exec chmod 755 {} +
-          find pkg_root -type f -exec chmod 644 {} +
-          find pkg_root -type f -exec sed -i 's/\r$//' {} +
-          [ -d pkg_root/etc/init.d ] && chmod -R 755 pkg_root/etc/init.d
-          [ -d pkg_root/usr/bin ] && chmod -R 755 pkg_root/usr/bin
-          [ -d pkg_root/usr/sbin ] && chmod -R 755 pkg_root/usr/sbin
-          find pkg_root -type f -name "*.sh" -exec chmod 755 {} +
-
-          cat <<-'EOF' > postinst.sh
-          #!/bin/sh
-          [ -x /etc/init.d/podkop_whitelist ] && /etc/init.d/podkop_whitelist enable >/dev/null 2>&1 || true
-          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/* 2>/dev/null || true
-          [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1 || true
-          [ -x /etc/init.d/podkop_whitelist ] && /etc/init.d/podkop_whitelist restart >/dev/null 2>&1 || true
-          exit 0
-          EOF
-          chmod 755 postinst.sh
-
-      - name: Pack APK
+      - name: Strip podkop dependency from Makefiles
         run: |
-          docker run --rm -v "$PWD:/work" -w /work alpine:edge apk mkpkg \
-            --info "name:luci-app-podkop-whitelist" \
-            --info "version:1.0.0-r1" \
-            --info "description:LuCI interface for podkop whitelist" \
-            --info "arch:all" \
-            --info "license:GPL-2.0" \
-            --info "depends:luci-base podkop rpcd" \
-            --script "post-install:postinst.sh" \
-            --script "post-upgrade:postinst.sh" \
-            --files pkg_root \
-            --output luci-app-podkop-whitelist-1.0.0-r1.apk
+          find . -type f -name "Makefile" -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g' {} +
+          grep -rn "podkop" --include="Makefile" . || echo "OK: podkop dependency removed"
+
+      - name: Download and unpack OpenWrt SDK
+        run: |
+          mkdir -p /tmp/sdk
+          wget -q --show-progress "$SDK_URL" -O /tmp/sdk/sdk.tar.zst
+          tar --zstd -xf /tmp/sdk/sdk.tar.zst -C /tmp/sdk --strip-components=1
+
+      - name: Copy package to SDK and build APK
+        run: |
+          PKG_DIR="/tmp/sdk/package/${PKG_NAME}"
+          mkdir -p "$PKG_DIR"
+          rsync -a --exclude='.git' --exclude='.github' ./ "$PKG_DIR/"
+          cd /tmp/sdk
+          ./scripts/feeds update -a || true
+          ./scripts/feeds install -a || true
+          make defconfig
+          make "package/${PKG_NAME}/compile" V=s
+
+      - name: Collect built APK files
+        run: |
+          mkdir -p /tmp/out-apk
+          find /tmp/sdk/bin -type f -name "*.apk" -exec cp -v {} /tmp/out-apk/ \;
+          ls -lh /tmp/out-apk/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: luci-app-podkop-whitelist-apk
-          path: '*.apk'
+          name: openwrt-apk-no-podkop
+          path: /tmp/out-apk/*.apk
+          if-no-files-found: error
