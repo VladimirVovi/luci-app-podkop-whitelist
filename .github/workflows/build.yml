@@ -21,14 +21,13 @@ jobs:
         run: |
           set -e
           ROOT_DIR="$PWD"
+          UNPACK_DIR="/tmp/zip_src"
           PKG_DIR="/tmp/pkg_build"
           OUT_DIR="/tmp/apk_out"
-          rm -rf "$PKG_DIR" "$OUT_DIR"
-          mkdir -p "$PKG_DIR" "$OUT_DIR"
+          rm -rf "$UNPACK_DIR" "$PKG_DIR" "$OUT_DIR"
+          mkdir -p "$UNPACK_DIR" "$PKG_DIR" "$OUT_DIR"
 
-          # Копируем payload-файлы пакета (поддерживаем оба варианта: из files/ или из корня репо)
-          SRC_BASE="$ROOT_DIR"
-          [ -d "$ROOT_DIR/files" ] && SRC_BASE="$ROOT_DIR/files"
+          unzip -q "$ROOT_DIR/luci-app-podkop-whitelist.zip" -d "$UNPACK_DIR"
 
           for rel in \
             "usr/bin/podkop-whitelist.sh" \
@@ -38,45 +37,35 @@ jobs:
             "usr/share/luci/menu.d/luci-app-podkop-whitelist.json" \
             "usr/share/rpcd/acl.d/luci-app-podkop-whitelist.json"
           do
-            if [ -f "$SRC_BASE/$rel" ]; then
-              mkdir -p "$PKG_DIR/$(dirname "$rel")"
-              cp -f "$SRC_BASE/$rel" "$PKG_DIR/$rel"
-            fi
+            mkdir -p "$PKG_DIR/$(dirname "$rel")"
+            cp -f "$UNPACK_DIR/files/$rel" "$PKG_DIR/$rel"
           done
 
-          # Вычищаем упоминания пакета podkop в зависимостях, если попались
-          find "$PKG_DIR" -type f \( -name "*.sh" -o -name "*.json" -o -name "*.js" \) \
-            -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g' {} +
+          chmod 0755 "$PKG_DIR/usr/bin/podkop-whitelist.sh" "$PKG_DIR/etc/init.d/podkop_whitelist"
+          chmod 0644 \
+            "$PKG_DIR/etc/config/podkop_whitelist" \
+            "$PKG_DIR/www/luci-static/resources/view/podkop_whitelist/main.js" \
+            "$PKG_DIR/usr/share/luci/menu.d/luci-app-podkop-whitelist.json" \
+            "$PKG_DIR/usr/share/rpcd/acl.d/luci-app-podkop-whitelist.json"
 
-          # Права на файлы
-          [ -f "$PKG_DIR/usr/bin/podkop-whitelist.sh" ] && chmod 0755 "$PKG_DIR/usr/bin/podkop-whitelist.sh"
-          [ -f "$PKG_DIR/etc/init.d/podkop_whitelist" ] && chmod 0755 "$PKG_DIR/etc/init.d/podkop_whitelist"
-          find "$PKG_DIR/etc" "$PKG_DIR/usr/share" "$PKG_DIR/www" -type f ! -path "$PKG_DIR/etc/init.d/*" -exec chmod 0644 {} + 2>/dev/null || true
-
-          # Скрипт postinst для появления меню, перезапуска rpcd и создания правил Podkop при установке
           cat << 'EOF' > "$PKG_DIR/.postinst"
           #!/bin/sh
           [ -n "$IPKG_INSTROOT" ] && exit 0
-          chmod 0755 /usr/bin/podkop-whitelist.sh /etc/init.d/podkop_whitelist 2>/dev/null || true
-          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/* 2>/dev/null || true
-          /etc/init.d/rpcd reload 2>/dev/null || true
-          /etc/init.d/podkop_whitelist enable 2>/dev/null || true
-          /etc/init.d/podkop_whitelist restart 2>/dev/null || true
+          chmod 0755 /usr/bin/podkop-whitelist.sh /etc/init.d/podkop_whitelist
+          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/*
+          /etc/init.d/rpcd reload
+          /etc/init.d/podkop_whitelist enable
           exit 0
           EOF
           chmod 0755 "$PKG_DIR/.postinst"
 
-          APK_BIN="/tmp/apk.static"
-          if [ ! -x "$APK_BIN" ]; then
-            APK_URL=$(curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz" | tar -xzO APKINDEX | awk '/^P:apk-tools-static$/{p=1} p && /^V:/{v=substr($0,3)} p && /^$/{if(v!=""){print "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-"v".apk"; exit}}')
-            curl -fsSL "$APK_URL" -o /tmp/apk-tools-static.apk
-            tar -xzf /tmp/apk-tools-static.apk -C /tmp sbin/apk.static
-            mv /tmp/sbin/apk.static "$APK_BIN"
-            chmod +x "$APK_BIN"
-          fi
+          APK_URL=$(curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz" | tar -xzO APKINDEX | awk '/^P:apk-tools-static$/{p=1} p && /^V:/{v=substr($0,3)} p && /^$/{if(v!=""){print "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-"v".apk"; exit}}')
+          curl -fsSL "$APK_URL" -o /tmp/apk-tools-static.apk
+          tar -xzf /tmp/apk-tools-static.apk -C /tmp sbin/apk.static
+          chmod +x /tmp/sbin/apk.static
 
           OUT_APK="$OUT_DIR/${PKG_NAME}-${PKG_VER}.apk"
-          "$APK_BIN" mkpkg \
+          /tmp/sbin/apk.static mkpkg \
             --info "name:${PKG_NAME}" \
             --info "version:${PKG_VER}" \
             --info "arch:${ARCH}" \
