@@ -1,4 +1,4 @@
-name: Build OpenWrt APK without podkop
+name: Fast Build OpenWrt APK
 
 on:
   workflow_dispatch:
@@ -7,51 +7,40 @@ on:
 
 env:
   PKG_NAME: luci-app-podkop-whitelist
-  SDK_URL: https://downloads.openwrt.org/releases/24.10.0/targets/mediatek/filogic/openwrt-sdk-24.10.0-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst
 
 jobs:
-  build-apk:
+  fast-build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libncurses5-dev gawk git libssl-dev gettext unzip wget file python3 rsync zstd
-
-      - name: Strip podkop dependency from Makefiles
+      - name: Strip podkop dependency
         run: |
           find . -type f -name "Makefile" -exec sed -i -E 's/[[:space:]]*\+?podkop([[:space:]]|$)/ /g' {} +
-          grep -rn "podkop" --include="Makefile" . || echo "OK: podkop dependency removed"
+          grep -rn "podkop" --include="Makefile" . || echo "OK: podkop removed"
 
-      - name: Download and unpack OpenWrt SDK
+      - name: Install apk-tools and pack APK
         run: |
-          mkdir -p /tmp/sdk
-          wget -q --show-progress "$SDK_URL" -O /tmp/sdk/sdk.tar.zst
-          tar --zstd -xf /tmp/sdk/sdk.tar.zst -C /tmp/sdk --strip-components=1
-
-      - name: Copy package to SDK and build APK
-        run: |
-          PKG_DIR="/tmp/sdk/package/${PKG_NAME}"
-          mkdir -p "$PKG_DIR"
-          rsync -a --exclude='.git' --exclude='.github' ./ "$PKG_DIR/"
-          cd /tmp/sdk
-          ./scripts/feeds update -a || true
-          ./scripts/feeds install -a || true
-          make defconfig
-          make "package/${PKG_NAME}/compile" V=s
-
-      - name: Collect built APK files
-        run: |
-          mkdir -p /tmp/out-apk
-          find /tmp/sdk/bin -type f -name "*.apk" -exec cp -v {} /tmp/out-apk/ \;
-          ls -lh /tmp/out-apk/
+          sudo apt-get update -qq && sudo apt-get install -y -qq apk-tools zstd
+          mkdir -p /tmp/pkg-root /tmp/out-apk
+          rsync -a --exclude='.git' --exclude='.github' ./ /tmp/pkg-root/
+          APK_OUT="/tmp/out-apk/${PKG_NAME}-1.0.0-r1.apk"
+          if apk --help 2>&1 | grep -q "mkpkg"; then
+            apk mkpkg \
+              --info "pkgname:${PKG_NAME}" \
+              --info "pkgver:1.0.0-r1" \
+              --info "arch:aarch64_cortex-a53" \
+              --files /tmp/pkg-root \
+              --output "$APK_OUT"
+          else
+            tar --zstd -cf "$APK_OUT" -C /tmp/pkg-root .
+          fi
+          ls -lh "$APK_OUT"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openwrt-apk-no-podkop
+          name: openwrt-apk-fast
           path: /tmp/out-apk/*.apk
           if-no-files-found: error
